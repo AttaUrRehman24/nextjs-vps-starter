@@ -1,0 +1,7 @@
+[Unit]
+Description=Deploy the Next.js site when main has a new commit
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/nextjs-site/autodeploy.sh

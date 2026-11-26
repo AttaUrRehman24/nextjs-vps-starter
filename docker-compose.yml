@@ -1,0 +1,66 @@
+# Next.js on a VPS: Traefik (HTTPS + compression) -> nginx page cache -> Next.js standalone.
+# 1. cp .env.example .env and set DOMAIN and ACME_EMAIL
+# 2. git clone <your Next.js repo> app   (with the Dockerfile from this repo in its root)
+# 3. cp app.env.example app.env  (runtime secrets), then ./deploy.sh
+name: nextjs-site
+
+services:
+  traefik:
+    image: traefik:v3.3
+    restart: unless-stopped
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.websecure.address=:443
+      - --certificatesresolvers.le.acme.httpchallenge=true
+      - --certificatesresolvers.le.acme.httpchallenge.entrypoint=web
+      - --certificatesresolvers.le.acme.email=${ACME_EMAIL}
+      - --certificatesresolvers.le.acme.storage=/letsencrypt/acme.json
+    ports: ["80:80", "443:443"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - letsencrypt:/letsencrypt
+
+  app:
+    build:
+      context: ./app
+      args:
+        NEXT_PUBLIC_SITE_URL: https://www.${DOMAIN}
+        BUILD_DATE: ${BUILD_DATE:-}
+    restart: unless-stopped
+    env_file: [./app.env]
+    mem_limit: 1g
+
+  cache:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    depends_on: [app]
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - cache-data:/var/cache/nginx
+    mem_limit: 256m
+    labels:
+      - traefik.enable=true
+      - traefik.http.services.site.loadbalancer.server.port=80
+      - traefik.http.middlewares.site-compress.compress=true
+      # bare domain -> www (one canonical host)
+      - traefik.http.middlewares.site-www.redirectregex.regex=^https?://${DOMAIN}(.*)
+      - traefik.http.middlewares.site-www.redirectregex.replacement=https://www.${DOMAIN}$${1}
+      - traefik.http.middlewares.site-www.redirectregex.permanent=true
+      # one router (and certificate) per hostname, so one name's DNS can't block the other
+      - traefik.http.routers.site-www.rule=Host(`www.${DOMAIN}`)
+      - traefik.http.routers.site-www.entrypoints=websecure
+      - traefik.http.routers.site-www.tls.certresolver=le
+      - traefik.http.routers.site-www.service=site
+      - traefik.http.routers.site-www.middlewares=site-compress
+      - traefik.http.routers.site-apex.rule=Host(`${DOMAIN}`)
+      - traefik.http.routers.site-apex.entrypoints=websecure
+      - traefik.http.routers.site-apex.tls.certresolver=le
+      - traefik.http.routers.site-apex.service=site
+      - traefik.http.routers.site-apex.middlewares=site-www
+
+volumes:
+  letsencrypt:
+  cache-data:
